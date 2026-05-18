@@ -306,7 +306,7 @@ def checkout(request):
                 return render(request, "store/pages/checkout.html", context)
 
         if payment_method == "wallet" and is_guest:
-            messages.error(request, "Khách vãng lai chỉ có thể thanh toán bằng COD")
+            messages.error(request, "Guest chỉ có thể thanh toán bằng COD")
             return render(request, "store/pages/checkout.html", context)
 
         if payment_method == "wallet" and user_id:

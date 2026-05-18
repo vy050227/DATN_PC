@@ -5,7 +5,7 @@ import os
 import re
 from django.conf import settings
 from django.core.files.storage import default_storage
-from django.db.models import Sum
+from django.db.models import Count, Prefetch, Sum
 from django.core.exceptions import ValidationError
 from django.shortcuts import redirect
 from django.urls import path, reverse
@@ -564,13 +564,12 @@ class ProductImageInline(VietnameseInlineMixin, admin.TabularInline):
 	form = ProductImageInlineForm
 	fk_name = "id_products"
 	extra = 1
-	fields = ("image_file", "image_preview", "is_main", "sort_order")
+	fields = ("image_file", "image_preview", "is_main")
 	readonly_fields = ("image_preview",)
 	field_labels = {
 		"image_file": "Chọn ảnh từ máy",
 		"image_preview": "Ảnh",
 		"is_main": "Ảnh chính",
-		"sort_order": "Thứ tự hiển thị",
 	}
 	verbose_name = "Ảnh sản phẩm"
 	verbose_name_plural = "Ảnh sản phẩm"
@@ -706,7 +705,7 @@ class UserAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 
 @admin.register(Category)
 class CategoryAdmin(VietnameseAdminMixin, admin.ModelAdmin):
-	list_display = ("id_categories", "name_categories", "status", "is_visible")
+	list_display = ("id_categories", "name_categories", "product_count", "status", "is_visible")
 	list_editable = ("status", "is_visible")
 	list_filter = ("status", "is_visible")
 	search_fields = ("name_categories",)
@@ -721,6 +720,14 @@ class CategoryAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 	actions = ("activate_categories", "deactivate_categories", "show_categories", "hide_categories")
 	verbose_name = "Danh mục"
 	verbose_name_plural = "Danh mục"
+
+	def get_queryset(self, request):
+		queryset = super().get_queryset(request)
+		return queryset.annotate(product_count_total=Count("product", distinct=True))
+
+	@admin.display(description="Số sản phẩm", ordering="product_count_total")
+	def product_count(self, obj):
+		return getattr(obj, "product_count_total", 0)
 
 	def _category_has_products(self, obj):
 		return Product.objects.filter(id_categories_id=obj.id_categories).exists()
@@ -785,6 +792,7 @@ class ProductAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 	fields = ("name_products", "brand", "price", "stock", "description", "id_categories", "warranty_months", "status")
 	list_display = (
 		"display_id",
+		"display_main_image",
 		"display_name",
 		"display_brand",
 		"display_price",
@@ -894,6 +902,26 @@ class ProductAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 	def display_name(self, obj):
 		return obj.name_products
 
+	@admin.display(description="Ảnh chính")
+	def display_main_image(self, obj):
+		images = list(obj.images.all())
+		if not images:
+			return mark_safe(
+				'<div style="width:64px;height:64px;border:1px dashed #cbd5e1;border-radius:8px;display:flex;align-items:center;justify-content:center;color:#94a3b8;font-size:11px;background:#f8fafc;">No image</div>'
+			)
+
+		main_image = next((image for image in images if image.is_main), images[0])
+		normalized_url = _normalize_media_url(main_image.image_url)
+		if not normalized_url:
+			return mark_safe(
+				'<div style="width:64px;height:64px;border:1px dashed #cbd5e1;border-radius:8px;display:flex;align-items:center;justify-content:center;color:#94a3b8;font-size:11px;background:#f8fafc;">No image</div>'
+			)
+
+		return format_html(
+			'<img src="{}" alt="Ảnh chính" style="width:64px;height:64px;object-fit:cover;border-radius:8px;border:1px solid #e5e7eb;background:#fff;" />',
+			normalized_url,
+		)
+
 	@admin.display(description="Thương hiệu", ordering="brand")
 	def display_brand(self, obj):
 		return obj.brand
@@ -925,7 +953,10 @@ class ProductAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 
 	def get_queryset(self, request):
 		queryset = super().get_queryset(request)
-		return queryset.prefetch_related("promotionproduct_set__id_promotions")
+		return queryset.prefetch_related(
+			Prefetch("images", queryset=ProductImage.objects.order_by("-is_main", "sort_order", "id_product_images")),
+			"promotionproduct_set__id_promotions",
+		)
 
 	def delete_model(self, request, obj):
 		if self._product_has_order_items(obj) or self._product_has_cart_items(obj):
@@ -1265,8 +1296,8 @@ class OrderAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 	def get_fields(self, request, obj=None):
 		if obj and obj.id_users:
 			return [
-				"id_users",
-				"id_user_addresses",
+				"buyer_display",
+				"shipping_address_display",
 				"product_summary",
 				"total_price_orders",
 				"status_orders",
@@ -1287,8 +1318,8 @@ class OrderAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 	def get_readonly_fields(self, request, obj=None):
 		if obj and obj.id_users:
 			return (
-				"id_users",
-				"id_user_addresses",
+				"buyer_display",
+				"shipping_address_display",
 				"product_summary",
 				"total_price_orders",
 				"created_at_orders",
@@ -1348,7 +1379,7 @@ class OrderAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 
 	@admin.display(description="Loại đơn")
 	def order_type_display(self, obj):
-		return "Tài khoản" if obj.id_users else "Khách vãng lai"
+		return "Tài khoản" if obj.id_users else "Guest"
 
 	@admin.display(description="Tổng tiền", ordering="total_price_orders")
 	def display_total_price(self, obj):

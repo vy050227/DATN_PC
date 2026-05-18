@@ -1,0 +1,4 @@
+id_products,name_products,brand,price,stock,description,warranty_months,status,id_categories,category_name,image_main_url,image_urls,replace_images
+,Laptop Gaming A,ASUS,25990000,12,Laptop gaming RTX 4060,24,Đang kinh doanh,,Laptop,https://example.com/images/laptop-a-main.jpg,https://example.com/images/laptop-a-1.jpg|https://example.com/images/laptop-a-2.jpg,1
+,Màn hình 27 inch IPS,LG,4990000,30,Màn hình 2K 144Hz,24,Đang kinh doanh,,Màn hình,https://example.com/images/monitor-27-main.jpg,https://example.com/images/monitor-27-1.jpg|https://example.com/images/monitor-27-2.jpg,0
+105,Chuột không dây M650,Logitech,790000,80,Chuột silent office,12,Ngừng kinh doanh,,Phụ kiện,https://example.com/images/m650-main.jpg,https://example.com/images/m650-1.jpg|https://example.com/images/m650-2.jpg,1

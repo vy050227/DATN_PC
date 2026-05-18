@@ -216,6 +216,9 @@ JAZZMIN_SETTINGS = {
     ],
     "show_ui_builder": False,
     "changeform_format": "horizontal_tabs",
+    "changeform_format_overrides": {
+        "store.product": "single",
+    },
     "related_modal_active": True,
     "custom_css": "store/admin/admin_theme_v4.css?v=20260410d",
     "custom_js": "store/admin/admin_theme_v4.js?v=20260410d",

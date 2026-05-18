@@ -1,0 +1,213 @@
+/* Category management changelist style inspired by provided screenshot */
+body.app-store.model-category.change-list {
+    --cat-bg: #f4f6f8;
+    --cat-surface: #ffffff;
+    --cat-border: #dfe3e8;
+    --cat-text: #2f3b52;
+    --cat-muted: #6b778c;
+    --cat-sidebar-bg: #3a3f45;
+    --cat-sidebar-text: #f2f4f7;
+    --cat-sidebar-hover: #4a5159;
+    --cat-accent: #d32f2f;
+}
+
+body.app-store.model-category.change-list .content-wrapper,
+body.app-store.model-category.change-list .content,
+body.app-store.model-category.change-list {
+    background: var(--cat-bg) !important;
+    color: var(--cat-text) !important;
+}
+
+/* Sidebar close to screenshot */
+body.app-store.model-category.change-list .main-sidebar,
+body.app-store.model-category.change-list .sidebar-dark-primary {
+    background: var(--cat-sidebar-bg) !important;
+}
+
+body.app-store.model-category.change-list .brand-link,
+body.app-store.model-category.change-list .user-panel,
+body.app-store.model-category.change-list .nav-sidebar > .nav-item {
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+}
+
+body.app-store.model-category.change-list .nav-sidebar .nav-link,
+body.app-store.model-category.change-list .nav-sidebar .nav-link p,
+body.app-store.model-category.change-list .nav-sidebar .nav-link .nav-icon,
+body.app-store.model-category.change-list .brand-text,
+body.app-store.model-category.change-list .sidebar .nav-header {
+    color: var(--cat-sidebar-text) !important;
+}
+
+body.app-store.model-category.change-list .nav-sidebar .nav-link:hover,
+body.app-store.model-category.change-list .nav-sidebar .nav-link.active {
+    background: var(--cat-sidebar-hover) !important;
+}
+
+body.app-store.model-category.change-list .nav-sidebar .nav-link.active {
+    border-left: 3px solid var(--cat-accent) !important;
+    border-radius: 0 !important;
+}
+
+/* Main panel/table */
+body.app-store.model-category.change-list .card,
+body.app-store.model-category.change-list .module,
+body.app-store.model-category.change-list .changelist-form-container {
+    border: 1px solid var(--cat-border) !important;
+    background: var(--cat-surface) !important;
+    box-shadow: none !important;
+}
+
+body.app-store.model-category.change-list .card-header,
+body.app-store.model-category.change-list .changelist-form-container .card-header {
+    background: #f8fafc !important;
+    border-bottom: 1px solid var(--cat-border) !important;
+}
+
+body.app-store.model-category.change-list .table,
+body.app-store.model-category.change-list #result_list {
+    border: 1px solid var(--cat-border) !important;
+    border-collapse: collapse !important;
+}
+
+body.app-store.model-category.change-list #result_list thead th,
+body.app-store.model-category.change-list .table thead th {
+    background: #f5f7fa !important;
+    color: #4f5d75 !important;
+    border-bottom: 1px solid var(--cat-border) !important;
+    font-weight: 600;
+    font-size: 13px;
+}
+
+body.app-store.model-category.change-list #result_list td,
+body.app-store.model-category.change-list #result_list th,
+body.app-store.model-category.change-list .table td,
+body.app-store.model-category.change-list .table th {
+    border-color: var(--cat-border) !important;
+    vertical-align: middle;
+}
+
+body.app-store.model-category.change-list #result_list tbody tr:hover {
+    background: #f9fbfd !important;
+}
+
+/* Filter/search row like screenshot */
+body.app-store.model-category.change-list #changelist-search,
+body.app-store.model-category.change-list .changelist-search,
+body.app-store.model-category.change-list .card-tools,
+body.app-store.model-category.change-list .actions {
+    background: var(--cat-surface) !important;
+    border: 1px solid var(--cat-border) !important;
+    box-shadow: none !important;
+}
+
+body.app-store.model-category.change-list input[type="text"],
+body.app-store.model-category.change-list select,
+body.app-store.model-category.change-list .form-control,
+body.app-store.model-category.change-list .custom-select {
+    border: 1px solid var(--cat-border) !important;
+    border-radius: 2px !important;
+    box-shadow: none !important;
+}
+
+body.app-store.model-category.change-list .btn,
+body.app-store.model-category.change-list .button,
+body.app-store.model-category.change-list input[type="submit"] {
+    border-radius: 2px !important;
+    box-shadow: none !important;
+}
+
+/* Compact layout for Product change form (same page with images + promotions) */
+body.app-store.model-product.change-form {
+    --prd-gap-xs: 6px;
+    --prd-gap-sm: 10px;
+    --prd-gap-md: 14px;
+}
+
+body.app-store.model-product.change-form .content-header {
+    padding: 10px 1rem 8px !important;
+}
+
+body.app-store.model-product.change-form .content {
+    padding: 0.75rem 1rem !important;
+}
+
+/* Avoid large empty area from 2-column form layout */
+body.app-store.model-product.change-form .content .row > .col-12.col-lg-9,
+body.app-store.model-product.change-form .content .row > .col-12.col-lg-3 {
+    flex: 0 0 100% !important;
+    max-width: 100% !important;
+}
+
+body.app-store.model-product.change-form .content .row > .col-12.col-lg-3 {
+    margin-top: var(--prd-gap-sm) !important;
+}
+
+body.app-store.model-product.change-form .card,
+body.app-store.model-product.change-form .module,
+body.app-store.model-product.change-form .inline-group {
+    margin-bottom: var(--prd-gap-md) !important;
+    box-shadow: none !important;
+}
+
+body.app-store.model-product.change-form .card-header,
+body.app-store.model-product.change-form .module h2,
+body.app-store.model-product.change-form .inline-group h2 {
+    padding: 8px 12px !important;
+}
+
+body.app-store.model-product.change-form .card-body,
+body.app-store.model-product.change-form .module,
+body.app-store.model-product.change-form fieldset.module {
+    padding: 10px 12px !important;
+}
+
+body.app-store.model-product.change-form fieldset.module .form-row {
+    padding: 6px 0 !important;
+    margin-bottom: 0 !important;
+}
+
+body.app-store.model-product.change-form .form-group {
+    margin-bottom: 0.6rem !important;
+}
+
+body.app-store.model-product.change-form label {
+    margin-bottom: 0.2rem !important;
+}
+
+body.app-store.model-product.change-form input,
+body.app-store.model-product.change-form select,
+body.app-store.model-product.change-form textarea,
+body.app-store.model-product.change-form .form-control {
+    min-height: 34px !important;
+    padding: 0.3rem 0.55rem !important;
+}
+
+body.app-store.model-product.change-form textarea {
+    min-height: 84px !important;
+}
+
+/* Denser inline tables: ProductImageInline + ProductPromotionInline */
+body.app-store.model-product.change-form .inline-group .tabular table {
+    margin-bottom: 0 !important;
+}
+
+body.app-store.model-product.change-form .inline-group .tabular th,
+body.app-store.model-product.change-form .inline-group .tabular td {
+    padding: var(--prd-gap-xs) 8px !important;
+    vertical-align: middle !important;
+}
+
+body.app-store.model-product.change-form .inline-group .tabular tr.has_original td {
+    padding-top: 8px !important;
+}
+
+body.app-store.model-product.change-form .inline-group .add-row,
+body.app-store.model-product.change-form .inline-group .delete-row {
+    margin: 6px 0 0 !important;
+    padding: 0 !important;
+}
+
+body.app-store.model-product.change-form .submit-row {
+    margin-top: var(--prd-gap-sm) !important;
+    padding: 8px 10px !important;
+}
