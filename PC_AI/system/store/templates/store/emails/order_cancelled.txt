@@ -1,0 +1,22 @@
+Xin chào {{ customer_name }},
+
+Đơn hàng #{{ order_id }} của bạn đã bị hủy.
+
+THÔNG TIN ĐƠN HÀNG
+=====================================
+Trạng thái: ĐÃ HỦY
+Ngày hủy: {{ created_at|date:"d/m/Y H:i" }}
+
+TÓM TẮT ĐƠN HÀNG:
+=====================================
+{% for item in order_items %}
+- {{ item.product_name }} (SL: {{ item.quantity }})
+  Giá: {{ item.unit_price|floatformat:0 }} VND x{{ item.quantity }} = {{ item.total_price|floatformat:0 }} VND
+{% endfor %}
+
+Tổng cộng: {{ total_items }} sản phẩm
+Tổng tiền: {{ total_price|floatformat:0 }} VND
+
+Nếu bạn có bất kỳ câu hỏi nào về việc hủy đơn hàng, vui lòng liên hệ với chúng tôi.
+
+Xin cảm ơn!

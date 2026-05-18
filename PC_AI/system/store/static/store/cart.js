@@ -221,10 +221,8 @@
   };
 
   const requireLoginForCartAction = () => {
-    if (isUserLoggedIn()) return true;
-    showToast("Vui lòng đăng nhập để thêm sản phẩm vào giỏ hàng", "error");
-    openLoginUI();
-    return false;
+    // Allow both logged-in users and guests to add to cart
+    return true;
   };
 
   const sanitizeItem = (rawItem) => {
@@ -277,14 +275,7 @@
     const badges = document.querySelectorAll(".cart-badge");
     if (!badges.length) return;
 
-    if (!isUserLoggedIn()) {
-      badges.forEach((badge) => {
-        badge.textContent = "0";
-        badge.style.display = "none";
-      });
-      return;
-    }
-
+    // Show cart count for both logged-in users and guests
     const count = getCount();
     const text = count > 99 ? "99+" : String(count);
 

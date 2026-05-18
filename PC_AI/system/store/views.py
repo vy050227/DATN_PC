@@ -44,6 +44,8 @@ from .models import (
     UserPromotion,
     WebsiteSettings,
 )
+from .serial_warranty_services import assign_next_serial_to_order_item
+from .utils.email_notifications import send_order_email
 from django.views.decorators.csrf import csrf_exempt
 from django.core.mail import send_mail
 import random
@@ -1764,6 +1766,8 @@ def _create_order_from_checkout_data(
     address=None,
     phone=None,
     selected_address_id=None,
+    guest_email=None,
+    guest_name=None,
 ):
     saved_promotion_codes = _get_saved_promotion_codes(request)
 
@@ -1864,8 +1868,8 @@ def _create_order_from_checkout_data(
             if selected_address:
                 user_address_id = selected_address.id_user_addresses
 
-        # Fallback: create/reuse address from submitted phone + address.
-        if not user_address_id and address and phone:
+        # Fallback: create/reuse address from submitted phone + address (only for logged-in users).
+        if user_id and not user_address_id and address and phone:
             user_address, created = UserAddress.objects.get_or_create(
                 id_users_id=user_id,
                 full_address=address,
@@ -1878,30 +1882,54 @@ def _create_order_from_checkout_data(
             user_address_id = user_address.id_user_addresses
 
         order_total = max(Decimal("0"), subtotal_after_product_discount - consumed_promotion_discount)
-        order = Order.objects.create(
-            id_users_id=user_id,
-            id_user_addresses_id=user_address_id,
-            total_price_orders=order_total,
-            status_orders="pending",
-        )
+        
+        # Prepare order data - handle both logged-in and guest checkout
+        order_data = {
+            "total_price_orders": order_total,
+            "status_orders": "pending",
+        }
+        
+        if user_id:
+            order_data["id_users_id"] = user_id
+            order_data["id_user_addresses_id"] = user_address_id
+        else:
+            # Guest checkout
+            order_data["guest_email"] = guest_email
+            order_data["guest_name"] = guest_name
+            order_data["guest_phone"] = phone
+            order_data["shipping_address"] = address
+        
+        order = Order.objects.create(**order_data)
 
         purchased_product_ids = []
         purchase_behavior_rows = []
         for item in cart_items_with_product:
-            OrderItem.objects.create(
+            order_item = OrderItem.objects.create(
                 id_orders_id=order.id_orders,
                 id_products_id=item["product_id"],
                 quantity_order_items=item["quantity"],
                 price_order_items=item["product"]["unit_final_price"],
             )
+
+            for _ in range(int(item["quantity"] or 0)):
+                serial = assign_next_serial_to_order_item(order_item, set_sold_timestamp=True)
+                if not serial:
+                    transaction.set_rollback(True)
+                    return {
+                        "ok": False,
+                        "message": f"Không đủ serial khả dụng cho sản phẩm {item['product']['name']}. Vui lòng thử lại.",
+                    }
+
             purchased_product_ids.append(item["product_id"])
-            purchase_behavior_rows.append(
-                UserBehavior(
-                    id_users_id=user_id,
-                    id_products_id=item["product_id"],
-                    action_type_user_behavior="purchase",
+            # Only track behavior for logged-in users
+            if user_id:
+                purchase_behavior_rows.append(
+                    UserBehavior(
+                        id_users_id=user_id,
+                        id_products_id=item["product_id"],
+                        action_type_user_behavior="purchase",
+                    )
                 )
-            )
 
         if purchase_behavior_rows:
             UserBehavior.objects.bulk_create(purchase_behavior_rows)
@@ -1909,7 +1937,8 @@ def _create_order_from_checkout_data(
         for product_id, required_qty in product_quantity_map.items():
             Product.objects.filter(id_products=product_id).update(stock=F("stock") - required_qty)
 
-        if consumed_promotion:
+        if consumed_promotion and user_id:
+            # Only track promotion usage for logged-in users
             per_user_limit = int(consumed_promotion.usage_limit_per_user or 1)
             if per_user_limit < 1:
                 per_user_limit = 1
@@ -1950,6 +1979,11 @@ def _create_order_from_checkout_data(
             if user_promotion.saved_at is None and bool(user_promotion.is_saved):
                 user_promotion.saved_at = timezone.now()
             user_promotion.save(update_fields=["used_count", "last_used_at", "saved_at"])
+        elif consumed_promotion:
+            # For guest, just increment global promotion usage
+            Promotion.objects.filter(id_promotions=consumed_promotion.id_promotions).update(
+                used_count=F("used_count") + 1
+            )
 
             # Atomically increment promotion used_count but only if there's remaining usage left.
             updated = Promotion.objects.filter(
@@ -1969,6 +2003,12 @@ def _create_order_from_checkout_data(
                 _set_saved_promotion_codes(request, new_saved_codes)
 
         _remove_purchased_items_from_database_cart(user_id, purchased_product_ids)
+
+        # Send order confirmation email to customer
+        try:
+            send_order_email(order, email_template='order_confirmation')
+        except Exception as e:
+            print(f"Warning: Failed to send confirmation email for order #{order.id_orders}: {str(e)}")
 
     return {"ok": True, "order": order}
 
@@ -2590,18 +2630,17 @@ def product_detail_page(request, product_id):
 
 
 def cart_page(request):
+    """Trang giỏ hàng - hỗ trợ cả guest và logged-in users."""
     user_id = request.session.get("logged_in_user_id")
-    if not user_id:
-        messages.error(request, "Vui lòng đăng nhập để xem giỏ hàng")
-        return redirect("/?auth=login")
+    
+    if user_id:
+        locked_response = _enforce_active_user(request)
+        if locked_response:
+            return locked_response
 
-    locked_response = _enforce_active_user(request)
-    if locked_response:
-        return locked_response
-
-    password_response = _enforce_password_change(request)
-    if password_response:
-        return password_response
+        password_response = _enforce_password_change(request)
+        if password_response:
+            return password_response
 
     context = _common_page_context(request)
     recommended_products, recommendation_source = _get_personalized_products_for_home(request, limit=6)

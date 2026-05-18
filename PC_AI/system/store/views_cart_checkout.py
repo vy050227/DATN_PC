@@ -32,18 +32,17 @@ from .views_utils_shared import (
 
 
 def cart_page(request):
+    """Trang giỏ hàng - hỗ trợ cả guest và logged-in users."""
     user_id = request.session.get("logged_in_user_id")
-    if not user_id:
-        messages.error(request, "Vui lòng đăng nhập để xem giỏ hàng")
-        return redirect("/?auth=login")
+    
+    if user_id:
+        locked_response = _enforce_active_user(request)
+        if locked_response:
+            return locked_response
 
-    locked_response = _enforce_active_user(request)
-    if locked_response:
-        return locked_response
-
-    password_response = _enforce_password_change(request)
-    if password_response:
-        return password_response
+        password_response = _enforce_password_change(request)
+        if password_response:
+            return password_response
 
     context = _common_page_context(request)
     recommended_products, recommendation_source = _get_personalized_products_for_home(request, limit=6)
@@ -55,18 +54,18 @@ def cart_page(request):
 @csrf_exempt
 @require_POST
 def save_cart_to_session(request):
-    """Lưu giỏ hàng từ frontend vào session backend."""
+    """Lưu giỏ hàng từ frontend vào session backend (hỗ trợ guest và logged-in users)."""
     user_id = request.session.get("logged_in_user_id")
-    if not user_id:
-        return JsonResponse({"error": "Not authenticated"}, status=401)
+    
+    # Cho phép guest, chỉ không sync vào database
+    if user_id:
+        locked_response = _enforce_active_user(request, json_response=True)
+        if locked_response:
+            return locked_response
 
-    locked_response = _enforce_active_user(request, json_response=True)
-    if locked_response:
-        return locked_response
-
-    password_response = _enforce_password_change(request, json_response=True)
-    if password_response:
-        return password_response
+        password_response = _enforce_password_change(request, json_response=True)
+        if password_response:
+            return password_response
 
     try:
         body = json.loads(request.body)
@@ -76,7 +75,8 @@ def save_cart_to_session(request):
         request.session["cart_items"] = cart_items
         request.session.modified = True
 
-        if sync_db:
+        # Chỉ sync vào DB nếu là logged-in user
+        if sync_db and user_id:
             _sync_cart_to_database(user_id, cart_items)
 
         return JsonResponse({"status": "ok"})
@@ -86,9 +86,12 @@ def save_cart_to_session(request):
 
 @require_GET
 def load_cart_from_database(request):
+    """Tải giỏ hàng từ database (chỉ cho logged-in users, guest không có dữ liệu trong DB)."""
     user_id = request.session.get("logged_in_user_id")
+    
+    # Guest không có dữ liệu trong DB
     if not user_id:
-        return JsonResponse({"error": "Not authenticated"}, status=401)
+        return JsonResponse({"cart_items": [], "count": 0})
 
     locked_response = _enforce_active_user(request, json_response=True)
     if locked_response:
@@ -103,29 +106,34 @@ def load_cart_from_database(request):
     request.session.modified = True
     return JsonResponse({"cart_items": cart_items, "count": len(cart_items)})
 
+    cart_items = _get_cart_items_from_database(user_id)
+    request.session["cart_items"] = cart_items
+    request.session.modified = True
+    return JsonResponse({"cart_items": cart_items, "count": len(cart_items)})
+
 
 @require_http_methods(["GET", "POST"])
 def checkout(request):
-    """Trang checkout - xác nhận đơn hàng."""
+    """Trang checkout - xác nhận đơn hàng (hỗ trợ cả guest và logged-in users)."""
     user_id = request.session.get("logged_in_user_id")
-    if not user_id:
-        messages.error(request, "Vui lòng đăng nhập để tiếp tục")
-        return redirect("/?auth=login")
+    is_guest = not user_id
+    user = None
+    
+    if user_id:
+        locked_response = _enforce_active_user(request)
+        if locked_response:
+            return locked_response
 
-    locked_response = _enforce_active_user(request)
-    if locked_response:
-        return locked_response
+        password_response = _enforce_password_change(request)
+        if password_response:
+            return password_response
 
-    password_response = _enforce_password_change(request)
-    if password_response:
-        return password_response
-
-    try:
-        user = User.objects.get(id_users=user_id)
-    except User.DoesNotExist:
-        request.session.pop("logged_in_user_id", None)
-        messages.error(request, "Tài khoản không tồn tại")
-        return redirect("/")
+        try:
+            user = User.objects.get(id_users=user_id)
+        except User.DoesNotExist:
+            request.session.pop("logged_in_user_id", None)
+            messages.error(request, "Tài khoản không tồn tại")
+            return redirect("/")
 
     cart_items_session = request.session.get("cart_items", [])
     if not cart_items_session:
@@ -147,7 +155,7 @@ def checkout(request):
         entered_promotion_code = (request.GET.get("promo") or "").strip()
 
     promotion_ids = [promo.id_promotions for promo in promotion_context["promotions_by_code"].values()]
-    user_promotion_usage_map = _get_user_promotion_usage_map(user_id, promotion_ids)
+    user_promotion_usage_map = _get_user_promotion_usage_map(user_id, promotion_ids) if user_id else {}
 
     promotion_result = _evaluate_promotion_code(
         entered_promotion_code,
@@ -159,17 +167,25 @@ def checkout(request):
     promotion_discount_amount = promotion_result["amount"] if promotion_result["is_applied"] else Decimal("0")
     final_total = max(Decimal("0"), subtotal_after_product_discount - promotion_discount_amount)
 
-    user_addresses = list(
-        UserAddress.objects.filter(id_users_id=user_id).order_by("-is_default", "-created_at_addresses", "-id_user_addresses")
-    )
+    user_addresses = []
+    if user_id:
+        user_addresses = list(
+            UserAddress.objects.filter(id_users_id=user_id).order_by("-is_default", "-created_at_addresses", "-id_user_addresses")
+        )
 
     selected_address_id = (request.POST.get("selected_address_id") or request.GET.get("address_id") or "").strip()
     selected_address_obj = None
-    if selected_address_id.isdigit():
+    if user_id and selected_address_id.isdigit():
         selected_address_obj = next((addr for addr in user_addresses if addr.id_user_addresses == int(selected_address_id)), None)
 
-    initial_phone = selected_address_obj.phone_address if selected_address_obj and selected_address_obj.phone_address else (user.phone_users or "")
-    initial_address = selected_address_obj.full_address if selected_address_obj else (user.address_users or "")
+    initial_phone = ""
+    initial_address = ""
+    if user and selected_address_obj:
+        initial_phone = selected_address_obj.phone_address or user.phone_users or ""
+        initial_address = selected_address_obj.full_address or ""
+    elif user:
+        initial_phone = user.phone_users or ""
+        initial_address = user.address_users or ""
 
     available_promotions = []
     unavailable_promotions = []
@@ -227,6 +243,7 @@ def checkout(request):
     context.update(
         {
             "user": user,
+            "is_guest": is_guest,
             "cart_items": cart_items_with_product,
             "display_subtotal_original": f"{subtotal_original:,.0f}",
             "display_product_discount": f"{total_product_discount:,.0f}",
@@ -256,22 +273,43 @@ def checkout(request):
         address = (request.POST.get("address") or "").strip()
         notes = (request.POST.get("notes") or "").strip()
 
-        selected_checkout_address = None
-        if posted_selected_address_id.isdigit():
-            selected_checkout_address = next((addr for addr in user_addresses if addr.id_user_addresses == int(posted_selected_address_id)), None)
-
-        if selected_checkout_address:
-            address = selected_checkout_address.full_address
-            phone = (selected_checkout_address.phone_address or phone or "").strip()
-            posted_selected_address_id = str(selected_checkout_address.id_user_addresses)
+        # Guest checkout info
+        guest_email = ""
+        guest_name = ""
+        if is_guest:
+            guest_email = (request.POST.get("guest_email") or "").strip()
+            guest_name = (request.POST.get("guest_name") or "").strip()
+            
+            if not guest_email or not guest_name or not phone or not address:
+                messages.error(request, "Vui lòng nhập đầy đủ thông tin (email, tên, điện thoại, địa chỉ)")
+                return render(request, "store/pages/checkout.html", context)
+            
+            # Validate email format
+            if '@' not in guest_email or '.' not in guest_email:
+                messages.error(request, "Email không hợp lệ")
+                return render(request, "store/pages/checkout.html", context)
         else:
-            posted_selected_address_id = None
+            # Logged-in user checkout
+            selected_checkout_address = None
+            if posted_selected_address_id.isdigit():
+                selected_checkout_address = next((addr for addr in user_addresses if addr.id_user_addresses == int(posted_selected_address_id)), None)
 
-        if not phone or not address:
-            messages.error(request, "Vui lòng nhập đầy đủ thông tin")
+            if selected_checkout_address:
+                address = selected_checkout_address.full_address
+                phone = (selected_checkout_address.phone_address or phone or "").strip()
+                posted_selected_address_id = str(selected_checkout_address.id_user_addresses)
+            else:
+                posted_selected_address_id = None
+
+            if not phone or not address:
+                messages.error(request, "Vui lòng nhập đầy đủ thông tin")
+                return render(request, "store/pages/checkout.html", context)
+
+        if payment_method == "wallet" and is_guest:
+            messages.error(request, "Khách vãng lai chỉ có thể thanh toán bằng COD")
             return render(request, "store/pages/checkout.html", context)
 
-        if payment_method == "wallet":
+        if payment_method == "wallet" and user_id:
             txn_ref = f"{user_id}{timezone.localtime().strftime('%Y%m%d%H%M%S%f')}"[-20:]
             request.session[VNPAY_PENDING_PAYMENT_KEY] = {
                 "txn_ref": txn_ref,
@@ -304,6 +342,8 @@ def checkout(request):
             address=address,
             phone=phone,
             selected_address_id=posted_selected_address_id,
+            guest_email=guest_email if is_guest else None,
+            guest_name=guest_name if is_guest else None,
         )
         if not order_result.get("ok"):
             messages.error(request, order_result.get("message", "Không thể tạo đơn hàng."))

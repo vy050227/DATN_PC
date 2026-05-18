@@ -122,6 +122,43 @@
                                                 | Thương hiệu: {{ item.id_products.brand }}
                                                 {% endif %}
                                             </div>
+                                            {% if item.serial_infos %}
+                                            <div style="margin-top: 8px; display: grid; gap: 10px;">
+                                                {% for serial_info in item.serial_infos %}
+                                                <div style="padding: 10px 12px; border: 1px dashed #cbd5e1; border-radius: 10px; background: #f8fafc; font-size: 12px; color: #334155;">
+                                                    <div style="font-weight: 600; color: #0f172a; margin-bottom: 4px;">
+                                                        Serial: <strong style="font-family: monospace;">{{ serial_info.serial_number }}</strong>
+                                                    </div>
+                                                    {% if serial_info.warranty_start_date and serial_info.warranty_end_date %}
+                                                    <div style="font-weight: 600; color: #0f172a; margin-bottom: 4px;">
+                                                        Thời hạn bảo hành từ: {{ serial_info.warranty_start_date|date:"d/m/Y" }} đến {{ serial_info.warranty_end_date|date:"d/m/Y" }}
+                                                    </div>
+                                                    {% endif %}
+                                                    <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+                                                        <span><strong>{{ item.warranty_months }}</strong> tháng</span>
+                                                        <span style="display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; background: {% if serial_info.warranty_expired %}#fef2f2{% elif serial_info.warranty %}#ecfeff{% elif serial_info.can_request_warranty %}#eff6ff{% else %}#f8fafc{% endif %}; color: {% if serial_info.warranty_expired %}#b91c1c{% elif serial_info.warranty %}#0f766e{% elif serial_info.can_request_warranty %}#1d4ed8{% else %}#475569{% endif %};">
+                                                            <i class="bi bi-shield-check"></i>
+                                                            {{ serial_info.warranty_status_text }}
+                                                        </span>
+                                                    </div>
+                                                    {% if serial_info.can_request_warranty %}
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-sm btn-outline-primary mt-2"
+                                                        data-bs-toggle="modal"
+                                                        data-bs-target="#warrantyModal-{{ serial_info.order_item_serial_id }}"
+                                                    >
+                                                        <i class="bi bi-shield-exclamation"></i> Bảo hành
+                                                    </button>
+                                                    {% elif serial_info.warranty %}
+                                                    <div class="mt-2 text-success" style="font-weight: 500;">
+                                                        <i class="bi bi-check-circle"></i> Đã có yêu cầu bảo hành
+                                                    </div>
+                                                    {% endif %}
+                                                </div>
+                                                {% endfor %}
+                                            </div>
+                                            {% endif %}
                                         </div>
                                     </div>
                                 </td>
@@ -252,6 +289,7 @@
                         <strong>Lý do hủy:</strong> {{ order_cancel_reason_text }}
                     </div>
                     {% endif %}
+
                 </div>
 
             </div>
@@ -302,6 +340,54 @@
         </div>
     </div>
     {% endif %}
+
+    {% for item in order_items %}
+        {% for serial_info in item.serial_infos %}
+        {% if serial_info.can_request_warranty %}
+        <div class="modal fade" id="warrantyModal-{{ serial_info.order_item_serial_id }}" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-dialog-centered">
+                <div class="modal-content" style="border-radius: 14px; border: 1px solid #ececec;">
+                    <div class="modal-header" style="border-bottom: 1px solid #f1f5f9;">
+                        <div>
+                            <h5 class="modal-title" style="font-weight: 700;">Yêu cầu bảo hành</h5>
+                            <p class="mb-0 text-muted small">{{ item.id_products.name_products }} - Serial {{ serial_info.serial_number }}</p>
+                        </div>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <form method="post" action="">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="request_warranty">
+                        <input type="hidden" name="order_item_serial_id" value="{{ serial_info.order_item_serial_id }}">
+                        <div class="modal-body">
+                            <div class="alert alert-info mb-3">
+                                <strong>Thời hạn bảo hành:</strong>
+                                {{ serial_info.warranty_start_date|date:"d/m/Y" }} đến {{ serial_info.warranty_end_date|date:"d/m/Y" }}
+                            </div>
+                            <label for="reason_warranty_{{ serial_info.order_item_serial_id }}" class="form-label" style="font-weight: 600;">Mô tả lỗi / lý do bảo hành</label>
+                            <textarea
+                                id="reason_warranty_{{ serial_info.order_item_serial_id }}"
+                                name="reason_warranty"
+                                class="form-control"
+                                rows="4"
+                                maxlength="500"
+                                required
+                                placeholder="Ví dụ: Máy không lên nguồn, màn hình bị sọc, bàn phím không nhận phím..."
+                            ></textarea>
+                        </div>
+                        <div class="modal-footer" style="border-top: 1px solid #f1f5f9;">
+                            <button type="button" class="btn btn-light" data-bs-dismiss="modal">Đóng</button>
+                            <button type="submit" class="btn btn-primary">
+                                <i class="bi bi-shield-check"></i> Gửi yêu cầu bảo hành
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+            {% endif %}
+            {% endfor %}
+    {% endfor %}
+
 
     {% include 'store/partials/_site_footer.html' %}
 

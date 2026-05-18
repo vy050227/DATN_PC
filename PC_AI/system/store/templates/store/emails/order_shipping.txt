@@ -1,0 +1,31 @@
+Xin chào {{ customer_name }},
+
+Đơn hàng #{{ order_id }} của bạn đang được giao!
+
+THÔNG TIN ĐƠN HÀNG
+=====================================
+Trạng thái: ĐANG GIAO HÀNG
+Ngày giao: {{ created_at|date:"d/m/Y H:i" }}
+
+TÓM TẮT ĐƠN HÀNG:
+=====================================
+{% for item in order_items %}
+- {{ item.product_name }} (SL: {{ item.quantity }})
+  Giá: {{ item.unit_price|floatformat:0 }} VND x{{ item.quantity }} = {{ item.total_price|floatformat:0 }} VND
+  {% if item.serials %}
+  Serial: {% for serial in item.serials %}{{ serial.serial_number }}{% if not forloop.last %}, {% endif %}{% endfor %}
+  {% endif %}
+{% endfor %}
+
+Tổng cộng: {{ total_items }} sản phẩm
+Tổng tiền: {{ total_price|floatformat:0 }} VND
+
+ĐỊA CHỈ GIAO HÀNG:
+=====================================
+{{ customer_name }}
+{{ customer_phone }}
+{{ shipping_address }}
+
+Vui lòng chuẩn bị tiếp nhận hàng. Nếu bạn không có mặt, vui lòng liên hệ ngay!
+
+Xin cảm ơn!

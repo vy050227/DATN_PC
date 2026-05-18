@@ -7,7 +7,9 @@ from django.db import transaction
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_http_methods
 
-from .models import Order, OrderItem, Review, User
+from .models import Order, OrderItem, Review, User, Warranty, OrderItemSerial
+from django.utils import timezone
+from .serial_warranty_services import _add_months_to_date, create_customer_warranty, get_customer_warranties
 from .views_account import _enforce_active_user, _enforce_password_change
 from .views_utils_shared import ORDER_CANCEL_REASONS, _common_page_context, _pick_primary_image
 
@@ -81,28 +83,69 @@ def order_list(request):
 
 @require_http_methods(["GET", "POST"])
 def order_detail(request, order_id):
-    """Chi tiết đơn hàng."""
+    """Chi tiết đơn hàng - hỗ trợ cả guest và logged-in users."""
     user_id = request.session.get("logged_in_user_id")
+    
+    # Allow guests to view order without login
     if not user_id:
-        messages.error(request, "Vui lòng đăng nhập")
-        return redirect("/?auth=login")
+        try:
+            order = Order.objects.get(id_orders=order_id, id_users__isnull=True)
+        except Order.DoesNotExist:
+            messages.error(request, "Đơn hàng không tồn tại hoặc bạn không có quyền xem.")
+            return redirect("/")
+    else:
+        locked_response = _enforce_active_user(request)
+        if locked_response:
+            return locked_response
 
-    locked_response = _enforce_active_user(request)
-    if locked_response:
-        return locked_response
+        password_response = _enforce_password_change(request)
+        if password_response:
+            return password_response
 
-    password_response = _enforce_password_change(request)
-    if password_response:
-        return password_response
-
-    try:
-        order = Order.objects.get(id_orders=order_id, id_users_id=user_id)
-    except Order.DoesNotExist:
-        messages.error(request, "Đơn hàng không tồn tại")
-        return redirect("order_list")
+        try:
+            order = Order.objects.get(id_orders=order_id, id_users_id=user_id)
+        except Order.DoesNotExist:
+            messages.error(request, "Đơn hàng không tồn tại")
+            return redirect("order_list")
 
     if request.method == "POST":
         action = (request.POST.get("action") or "").strip().lower()
+
+        if action == "request_warranty":
+            if order.status_orders != "completed":
+                messages.error(request, "Chỉ có thể gửi bảo hành khi đơn hàng đã hoàn thành.")
+                return redirect("order_detail", order_id=order_id)
+
+            try:
+                order_item_serial_id = int(request.POST.get("order_item_serial_id") or 0)
+            except (TypeError, ValueError):
+                order_item_serial_id = 0
+
+            reason = (request.POST.get("reason_warranty") or "").strip()
+            if not order_item_serial_id or not reason:
+                messages.error(request, "Vui lòng chọn serial sản phẩm và nhập lý do bảo hành.")
+                return redirect("order_detail", order_id=order_id)
+
+            order_item_serial = (
+                OrderItemSerial.objects.select_related("id_order_items", "id_product_serials")
+                .filter(
+                    id_order_item_serials=order_item_serial_id,
+                    id_order_items__id_orders_id=order_id,
+                    id_order_items__id_orders__id_users_id=user_id,
+                )
+                .first()
+            )
+            if not order_item_serial:
+                messages.error(request, "Serial bảo hành không hợp lệ.")
+                return redirect("order_detail", order_id=order_id)
+
+            warranty, warranty_message = create_customer_warranty(user=order.id_users, reason=reason, order_item_serial=order_item_serial)
+            if warranty:
+                messages.success(request, warranty_message)
+            else:
+                messages.error(request, warranty_message)
+            return redirect("order_detail", order_id=order_id)
+
         if action != "cancel_order":
             messages.error(request, "Yêu cầu không hợp lệ.")
             return redirect("order_detail", order_id=order_id)
@@ -146,11 +189,65 @@ def order_detail(request, order_id):
 
     order_items = OrderItem.objects.filter(id_orders_id=order_id).select_related("id_products")
 
+    warranties = Warranty.objects.filter(id_order_items__id_orders_id=order_id).select_related("id_product_serials")
+    warranty_by_serial_id = {w.id_product_serials_id: w for w in warranties if w.id_product_serials_id}
+
+    item_serials_qs = OrderItemSerial.objects.filter(id_order_items__id_orders_id=order_id).select_related("id_product_serials")
+    serials_by_item_id = {}
+    for mapping in item_serials_qs:
+        serials_by_item_id.setdefault(mapping.id_order_items_id, []).append(mapping)
+
     for item in order_items:
         item.display_price = f"{item.price_order_items:,.0f}"
         item.subtotal = item.quantity_order_items * item.price_order_items
         item.display_subtotal = f"{item.subtotal:,.0f}"
         item.product_image_url = _pick_primary_image(item.id_products)
+        item.warranty_months = int(item.id_products.warranty_months or 0) if item.id_products else 0
+        item.serial_infos = []
+        try:
+            mappings = serials_by_item_id.get(item.id_order_items, [])
+            for mapping in mappings:
+                serial = mapping.id_product_serials
+                if not serial:
+                    continue
+
+                warranty = warranty_by_serial_id.get(serial.id_product_serials)
+                warranty_start_date = timezone.localtime(serial.sold_at).date() if getattr(serial, 'sold_at', None) else None
+                if not warranty_start_date and order.status_orders == "completed":
+                    warranty_start_date = timezone.localtime(order.created_at_orders).date()
+
+                warranty_end_date = serial.warranty_expired_date
+                if not warranty_end_date and warranty_start_date and item.warranty_months > 0:
+                    warranty_end_date = _add_months_to_date(warranty_start_date, item.warranty_months)
+
+                warranty_expired = bool(warranty_end_date and timezone.localdate() > warranty_end_date)
+                can_request_warranty = (
+                    order.status_orders == "completed"
+                    and bool(warranty_start_date)
+                    and bool(warranty_end_date)
+                    and not warranty_expired
+                    and not warranty
+                )
+                warranty_status_text = (
+                    dict(Warranty.STATUS_CHOICES).get(warranty.status_warranty, warranty.status_warranty)
+                    if warranty
+                    else ("Đã hết bảo hành" if warranty_expired else ("Có thể yêu cầu bảo hành" if can_request_warranty else "Chưa đủ điều kiện bảo hành"))
+                )
+
+                item.serial_infos.append(
+                    {
+                        "order_item_serial_id": mapping.id_order_item_serials,
+                        "serial_number": serial.serial_number,
+                        "warranty": warranty,
+                        "warranty_start_date": warranty_start_date,
+                        "warranty_end_date": warranty_end_date,
+                        "warranty_expired": warranty_expired,
+                        "can_request_warranty": can_request_warranty,
+                        "warranty_status_text": warranty_status_text,
+                    }
+                )
+        except Exception:
+            item.serial_infos = []
 
     subtotal_after_product_discount = sum((item.subtotal for item in order_items), Decimal("0"))
     promotion_discount_amount = max(Decimal("0"), subtotal_after_product_discount - Decimal(order.total_price_orders or 0))
@@ -201,10 +298,50 @@ def order_detail(request, order_id):
             "order_cancel_reason_text": (request.session.get("order_cancel_reason_map", {}) or {}).get(str(order_id), ""),
             "review_prompt_items": review_prompt_items,
             "show_review_prompt": bool(review_prompt_items),
+            "can_request_warranty": order.status_orders == "completed",
         }
     )
 
     return render(request, "store/pages/order_detail.html", context)
 
 
-__all__ = ["order_list", "order_detail"]
+@require_http_methods(["GET"])
+def warranty_history(request):
+    """Danh sách yêu cầu bảo hành của khách hàng."""
+    user_id = request.session.get("logged_in_user_id")
+    if not user_id:
+        messages.error(request, "Vui lòng đăng nhập")
+        return redirect("/api/orders/?auth=login")
+
+    locked_response = _enforce_active_user(request)
+    if locked_response:
+        return locked_response
+
+    password_response = _enforce_password_change(request)
+    if password_response:
+        return password_response
+
+    try:
+        user = User.objects.get(id_users=user_id)
+    except User.DoesNotExist:
+        request.session.pop("logged_in_user_id", None)
+        return redirect("/api/orders/")
+
+    warranties = get_customer_warranties(user_id)
+    for warranty in warranties:
+        warranty.serial_number = warranty.id_product_serials.serial_number if warranty.id_product_serials else ""
+        warranty.product_name = warranty.id_product_serials.id_products.name_products if warranty.id_product_serials and warranty.id_product_serials.id_products else ""
+        warranty.order_id = warranty.id_order_items.id_orders_id if warranty.id_order_items_id else None
+
+    context = _common_page_context(request)
+    context.update(
+        {
+            "user": user,
+            "warranties": warranties,
+            "logged_in_user_name": request.session.get("logged_in_user_name"),
+        }
+    )
+    return render(request, "store/pages/warranty_history.html", context)
+
+
+__all__ = ["order_list", "order_detail", "warranty_history"]

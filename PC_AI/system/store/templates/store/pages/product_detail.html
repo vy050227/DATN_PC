@@ -273,6 +273,11 @@
                         <span class="text-muted small">{{ product.rating_count }} đánh giá · {{ product.rating_value }} sao</span>
                     </div> {% endcomment %}
 
+                    <div class="alert alert-light border mb-3 py-2 px-3">
+                        <i class="bi bi-shield-check text-primary"></i>
+                        <strong>Bảo hành:</strong> {{ product.warranty_months }} tháng.
+                    </div>
+
                     {% if logged_in_user_id %}
                         {% if can_review %}
                             <form method="post" class="review-form card p-3 mb-3">

@@ -1,0 +1,31 @@
+Xin chào {{ customer_name }},
+
+Đơn hàng #{{ order_id }} của bạn đã được xác nhận!
+
+THÔNG TIN ĐƠN HÀNG
+=====================================
+Trạng thái: ĐÃ XÁC NHẬN
+Ngày xác nhận: {{ created_at|date:"d/m/Y H:i" }}
+
+TÓM TẮT ĐƠN HÀNG:
+=====================================
+{% for item in order_items %}
+- {{ item.product_name }} (SL: {{ item.quantity }})
+  Giá: {{ item.unit_price|floatformat:0 }} VND x{{ item.quantity }} = {{ item.total_price|floatformat:0 }} VND
+  {% if item.serials %}
+  Serial: {% for serial in item.serials %}{{ serial.serial_number }}{% if not forloop.last %}, {% endif %}{% endfor %}
+  {% endif %}
+{% endfor %}
+
+Tổng cộng: {{ total_items }} sản phẩm
+Tổng tiền: {{ total_price|floatformat:0 }} VND
+
+ĐỊA CHỈ GIAO HÀNG:
+=====================================
+{{ customer_name }}
+{{ customer_phone }}
+{{ shipping_address }}
+
+Đơn hàng của bạn đang được chuẩn bị để giao. Vui lòng chờ thông tin giao hàng tiếp theo.
+
+Xin cảm ơn!

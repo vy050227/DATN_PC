@@ -13,7 +13,7 @@ from .views_api import (
 from .views_cart_checkout import (
     cart_page, checkout, save_cart_to_session, load_cart_from_database
 )
-from .views_orders import order_list, order_detail
+from .views_orders import order_list, order_detail, warranty_history
 from .views_payment import vnpay_return, vnpay_ipn
 from .views_flash_sale import flash_sale_page
 
@@ -57,6 +57,7 @@ urlpatterns = [
     # Orders
     path('orders/', order_list, name='order_list'),
     path('orders/<int:order_id>/', order_detail, name='order_detail'),
+    path('warranties/', warranty_history, name='warranty_history'),
     
     # Public page aliases under /api (legacy)
     path('flash-sale/', flash_sale_page, name='api_flash_sale_page'),

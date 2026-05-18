@@ -134,6 +134,8 @@ class Product(models.Model):
     price = models.DecimalField(max_digits=12, decimal_places=2)
     stock = models.IntegerField(null=True, blank=True)
     description = models.TextField(null=True, blank=True)
+    # Số tháng bảo hành cho sản phẩm (có thể NULL nếu không áp dụng)
+    warranty_months = models.IntegerField(null=True, blank=True)
     created_at_products = models.DateTimeField(auto_now_add=True)
     status = models.CharField(
         max_length=50,
@@ -199,6 +201,58 @@ class ProductImage(models.Model):
                 name="unique_main_image_per_product"
             )
         ]
+
+
+# =========================
+# PRODUCT SERIALS
+# =========================
+class ProductSerial(models.Model):
+    STATUS_CHOICES = [
+        ("available", "Còn trong kho"),
+        ("sold", "Đã bán"),
+        ("warranty", "Đang bảo hành"),
+        ("returned", "Trả hàng"),
+    ]
+
+    id_product_serials = models.AutoField(primary_key=True)
+
+    id_products = models.ForeignKey(
+        Product,
+        models.CASCADE,
+        db_column="id_products",
+        related_name="serials",
+    )
+
+    serial_number = models.CharField(max_length=100, unique=True)
+    status_serial = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default="available",
+    )
+    imported_at = models.DateTimeField(auto_now_add=True)
+    sold_at = models.DateTimeField(null=True, blank=True)
+    warranty_expired_date = models.DateField(null=True, blank=True)
+
+    class Meta:
+        managed = False
+        db_table = "product_serials"
+        verbose_name = "Serial sản phẩm"
+        verbose_name_plural = "Serial sản phẩm"
+        indexes = [
+            models.Index(fields=["id_products"], name="idx_serial_product"),
+            models.Index(fields=["status_serial"], name="idx_serial_status"),
+        ]
+
+    def __str__(self):
+        return self.serial_number
+
+    @property
+    def is_available(self):
+        return self.status_serial == "available"
+
+    @property
+    def is_sold(self):
+        return self.status_serial == "sold"
 
 
 # =========================
@@ -273,7 +327,9 @@ class Order(models.Model):
     id_users = models.ForeignKey(
         User,
         models.DO_NOTHING,
-        db_column="id_users"
+        db_column="id_users",
+        null=True,
+        blank=True
     )
 
     id_user_addresses = models.ForeignKey(
@@ -283,6 +339,12 @@ class Order(models.Model):
         null=True,
         blank=True
     )
+
+    # Guest checkout fields
+    guest_email = models.CharField(max_length=100, null=True, blank=True)
+    guest_phone = models.CharField(max_length=20, null=True, blank=True)
+    guest_name = models.CharField(max_length=100, null=True, blank=True)
+    shipping_address  = models.TextField(null=True, blank=True)
 
     total_price_orders = models.DecimalField(max_digits=12, decimal_places=2)
     status_orders = models.CharField(max_length=50, choices=STATUS_CHOICES)
@@ -297,6 +359,12 @@ class Order(models.Model):
             models.Index(fields=["id_users"], name="idx_orders_user"),
             models.Index(fields=["id_user_addresses"], name="idx_orders_address"),
         ]
+
+    def __str__(self):
+        if self.id_users:
+            return f"Order #{self.id_orders} - {self.id_users.name_users}"
+        else:
+            return f"Order #{self.id_orders} - {self.guest_name} ({self.guest_email})"
 
 
 # =========================
@@ -326,6 +394,115 @@ class OrderItem(models.Model):
         db_table = "order_items"
         verbose_name = "Sản phẩm trong đơn hàng"
         verbose_name_plural = "Sản phẩm trong đơn hàng"
+
+    @property
+    def serial_number(self):
+        # Prefer mapping table OrderItemSerial if present
+        try:
+            ois = self.order_item_serials.select_related('id_product_serials').first()
+            if ois and ois.id_product_serials:
+                return ois.id_product_serials.serial_number
+        except Exception:
+            pass
+        # Fallback for legacy field (if exists on instance)
+        if getattr(self, 'id_product_serials', None):
+            try:
+                return self.id_product_serials.serial_number
+            except Exception:
+                return None
+        return None
+
+
+class OrderItemSerial(models.Model):
+    """Mapping table between order items and product serials.
+
+    Corresponds to DB table `order_item_serials` created externally.
+    """
+    id_order_item_serials = models.AutoField(primary_key=True)
+
+    id_order_items = models.ForeignKey(
+        OrderItem,
+        models.CASCADE,
+        db_column="id_order_items",
+        related_name="order_item_serials",
+    )
+
+    id_product_serials = models.ForeignKey(
+        'ProductSerial',
+        models.DO_NOTHING,
+        db_column="id_product_serials",
+        related_name="order_item_serials",
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        managed = False
+        db_table = "order_item_serials"
+        verbose_name = "Serial của sản phẩm trong đơn"
+        verbose_name_plural = "Serials của sản phẩm trong đơn"
+
+    def __str__(self):
+        pid = self.id_order_items_id if self.id_order_items_id else "?"
+        serial = self.id_product_serials.serial_number if self.id_product_serials else "?"
+        return f"OrderItem#{pid} - {serial}"
+
+
+# =========================
+# WARRANTIES
+# =========================
+class Warranty(models.Model):
+    STATUS_CHOICES = [
+        ("pending", "Chờ tiếp nhận"),
+        ("in_progress", "Đang bảo hành"),
+        ("completed", "Hoàn thành"),
+        ("rejected", "Từ chối"),
+    ]
+
+    id_warranties = models.AutoField(primary_key=True)
+
+    id_order_items = models.ForeignKey(
+        OrderItem,
+        models.DO_NOTHING,
+        db_column="id_order_items",
+        related_name="warranties",
+    )
+
+    id_product_serials = models.ForeignKey(
+        ProductSerial,
+        models.DO_NOTHING,
+        db_column="id_product_serials",
+        related_name="warranties",
+    )
+
+    id_users = models.ForeignKey(
+        User,
+        models.DO_NOTHING,
+        db_column="id_users",
+        related_name="warranties",
+    )
+
+    reason_warranty = models.CharField(max_length=500)
+    status_warranty = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default="pending",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        managed = False
+        db_table = "warranties"
+        verbose_name = "Bảo hành"
+        verbose_name_plural = "Bảo hành"
+        indexes = [
+            models.Index(fields=["id_users"], name="idx_warranty_user"),
+            models.Index(fields=["status_warranty"], name="idx_warranty_status"),
+        ]
+
+    def __str__(self):
+        serial = self.id_product_serials.serial_number if self.id_product_serials else ""
+        return f"{serial} - {self.get_status_warranty_display()}"
 
 
 # =========================

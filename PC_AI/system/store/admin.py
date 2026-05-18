@@ -7,9 +7,12 @@ from django.conf import settings
 from django.core.files.storage import default_storage
 from django.db.models import Sum
 from django.core.exceptions import ValidationError
+from django.shortcuts import redirect
+from django.urls import path, reverse
 from django.utils.html import format_html, format_html_join
 from django.utils.safestring import mark_safe
 from django.utils.text import get_valid_filename
+import pandas as pd
 
 from .models import (
 	CartItem,
@@ -18,6 +21,7 @@ from .models import (
 	OrderItem,
 	Product,
 	ProductImage,
+	ProductSerial,
 	Review,
 	SearchHistory,
 	User,
@@ -29,7 +33,12 @@ from .models import (
 	Promotion,
 	PromotionProduct,
 	WebsiteSettings,
+	Warranty,
 )
+from .serial_warranty_services import assign_serials_for_order
+from .utils.product_excel_import import import_products_from_dataframe
+from .utils.product_serial_excel_import import import_product_serials_from_dataframe
+from .utils.email_notifications import send_order_email
 admin.site.site_header = "Quản trị LTC Computer"
 admin.site.site_title = "Trang quản trị LTC Computer"
 admin.site.index_title = "Bảng điều khiển quản trị cửa hàng"
@@ -195,6 +204,13 @@ ALLOWED_STATUS_TRANSITIONS = {
 	"cancelled": {"cancelled"},
 }
 
+WARRANTY_ALLOWED_STATUS_TRANSITIONS = {
+	"pending": {"pending", "in_progress", "rejected"},
+	"in_progress": {"in_progress", "completed", "rejected"},
+	"completed": {"completed"},
+	"rejected": {"rejected"},
+}
+
 
 class VietnameseAdminMixin:
 	"""Viet hoa nhan tren form nhap lieu trong trang quan tri."""
@@ -264,6 +280,40 @@ class OrderAdminForm(forms.ModelForm):
 			raise forms.ValidationError(
 				f"Không thể chuyển trạng thái từ '{STATUS_LABELS.get(current_status, current_status)}' "
 				f"sang '{STATUS_LABELS.get(new_status, new_status)}'."
+			)
+		return new_status
+
+
+class WarrantyAdminForm(forms.ModelForm):
+	class Meta:
+		model = Warranty
+		fields = "__all__"
+
+	def __init__(self, *args, **kwargs):
+		super().__init__(*args, **kwargs)
+		status_field = self.fields.get("status_warranty")
+		if status_field:
+			status_field.choices = Warranty.STATUS_CHOICES
+			allowed = set(code for code, _label in Warranty.STATUS_CHOICES)
+			if self.instance and self.instance.pk:
+				current_status = self.instance.status_warranty
+				allowed = WARRANTY_ALLOWED_STATUS_TRANSITIONS.get(current_status, {current_status})
+			status_field.widget = TransitionStatusSelect(
+				choices=Warranty.STATUS_CHOICES,
+				allowed_statuses=allowed,
+			)
+
+	def clean_status_warranty(self):
+		new_status = self.cleaned_data.get("status_warranty")
+		if not self.instance or not self.instance.pk:
+			return new_status
+
+		current_status = self.instance.status_warranty
+		allowed = WARRANTY_ALLOWED_STATUS_TRANSITIONS.get(current_status, {current_status})
+		if new_status not in allowed:
+			raise forms.ValidationError(
+				f"Không thể chuyển trạng thái từ '{dict(Warranty.STATUS_CHOICES).get(current_status, current_status)}' "
+				f"sang '{dict(Warranty.STATUS_CHOICES).get(new_status, new_status)}'."
 			)
 		return new_status
 
@@ -356,7 +406,7 @@ class ProductImageInlineForm(forms.ModelForm):
 
 
 class WebsiteSettingsAdminForm(forms.ModelForm):
-	logo_file = forms.ImageField(required=False, label="Upload logo")
+	logo_file = forms.ImageField(required=False, label="Tải lên logo")
 	main_banner_urls = forms.CharField(
 		required=False,
 		label="Banner chính (3 ảnh)",
@@ -374,17 +424,17 @@ class WebsiteSettingsAdminForm(forms.ModelForm):
 	)
 	main_banner_files = MultipleFileField(
 		required=False,
-		label="Upload banner chính (tối đa 3 ảnh)",
+		label="Tải lên banner chính (tối đa 3 ảnh)",
 		widget=MultipleFileInput(),
 	)
 	side_banner_files = MultipleFileField(
 		required=False,
-		label="Upload banner phụ bên (tối đa 2 ảnh)",
+		label="Tải lên banner phụ bên (tối đa 2 ảnh)",
 		widget=MultipleFileInput(),
 	)
 	bottom_banner_files = MultipleFileField(
 		required=False,
-		label="Upload banner phụ dưới (tối đa 3 ảnh)",
+		label="Tải lên banner phụ dưới (tối đa 3 ảnh)",
 		widget=MultipleFileInput(),
 	)
 
@@ -398,7 +448,7 @@ class WebsiteSettingsAdminForm(forms.ModelForm):
 
 	def __init__(self, *args, **kwargs):
 		super().__init__(*args, **kwargs)
-		self.fields["logo_url"].help_text = "Có thể nhập URL trực tiếp hoặc upload logo từ máy."
+		self.fields["logo_url"].help_text = "Có thể nhập URL trực tiếp hoặc tải lên logo từ máy."
 		self.fields["main_banner_urls"].help_text = "Nhập URL, cách nhau bằng xuống dòng, dấu phẩy, ; hoặc |."
 		self.fields["side_banner_urls"].help_text = "Nhập URL, cách nhau bằng xuống dòng, dấu phẩy, ; hoặc |."
 		self.fields["bottom_banner_urls"].help_text = "Nhập URL, cách nhau bằng xuống dòng, dấu phẩy, ; hoặc |."
@@ -730,8 +780,9 @@ class CategoryAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 
 @admin.register(Product)
 class ProductAdmin(VietnameseAdminMixin, admin.ModelAdmin):
+	change_list_template = "admin/store/product/change_list.html"
 	inlines = [ProductImageInline, ProductPromotionInline]
-	fields = ("name_products", "brand", "price", "stock", "description", "id_categories", "status")
+	fields = ("name_products", "brand", "price", "stock", "description", "id_categories", "warranty_months", "status")
 	list_display = (
 		"display_id",
 		"display_name",
@@ -756,11 +807,63 @@ class ProductAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 		"price": "Giá gốc",
 		"discount_price": "Giá giảm",
 		"stock": "Tồn kho",
+		"warranty_months": "Thời hạn bảo hành (tháng)",
 		"id_categories": "Danh mục",
 		"status": "Trạng thái",
 	}
 	verbose_name = "Sản phẩm"
 	verbose_name_plural = "Sản phẩm"
+
+	def get_urls(self):
+		urls = super().get_urls()
+		custom_urls = [
+			path(
+				"import-excel/",
+				self.admin_site.admin_view(self.import_excel_view),
+				name="store_product_import_excel",
+			),
+		]
+		return custom_urls + urls
+
+	def changelist_view(self, request, extra_context=None):
+		extra_context = extra_context or {}
+		extra_context["import_excel_url"] = reverse("admin:store_product_import_excel")
+		return super().changelist_view(request, extra_context=extra_context)
+
+	def import_excel_view(self, request):
+		if not self.has_change_permission(request):
+			self.message_user(request, "Bạn không có quyền import sản phẩm.", level=messages.ERROR)
+			return redirect(reverse("admin:store_product_changelist"))
+
+		if request.method != "POST":
+			return redirect(reverse("admin:store_product_changelist"))
+
+		uploaded_file = request.FILES.get("excel_file")
+		if not uploaded_file:
+			self.message_user(request, "Vui lòng chọn file Excel để import.", level=messages.ERROR)
+			return redirect(reverse("admin:store_product_changelist"))
+
+		try:
+			df = pd.read_excel(uploaded_file, engine="openpyxl")
+			stats = import_products_from_dataframe(df)
+		except Exception as exc:
+			self.message_user(request, f"Import thất bại: {exc}", level=messages.ERROR)
+			return redirect(reverse("admin:store_product_changelist"))
+
+		row_messages = []
+		for row in stats.get("rows", []):
+			if row.get("action") == "error":
+				row_messages.append(f"Dòng {row['line']}: {row.get('message', 'Lỗi không xác định')}")
+
+		message = (
+			f"Import hoàn tất. Tạo mới: {stats.get('created', 0)}, "
+			f"Cập nhật: {stats.get('updated', 0)}, Lỗi: {stats.get('errors', 0)}."
+		)
+		if row_messages:
+			message += " " + " | ".join(row_messages[:5])
+
+		self.message_user(request, message, level=messages.SUCCESS if stats.get('errors', 0) == 0 else messages.WARNING)
+		return redirect(reverse("admin:store_product_changelist"))
 
 	def _product_has_order_items(self, product_obj):
 		return OrderItem.objects.filter(id_products_id=product_obj.id_products).exists()
@@ -1090,13 +1193,25 @@ class OrderAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 	class OrderItemInline(VietnameseInlineMixin, admin.TabularInline):
 		model = OrderItem
 		extra = 0
-		fields = ("id_products", "quantity_order_items", "price_order_items", "line_total")
-		readonly_fields = ("line_total",)
+		fields = ("id_products", "serial_number_display", "quantity_order_items", "price_order_items", "line_total")
+		readonly_fields = ("serial_number_display", "line_total")
 		field_labels = {
 			"id_products": "Sản phẩm",
 			"quantity_order_items": "Số lượng",
 			"price_order_items": "Đơn giá",
 		}
+
+		def serial_number_display(self, obj):
+			if not obj:
+				return "-"
+			serials = []
+			for mapping in getattr(obj, "order_item_serials", []).all() if hasattr(obj, "order_item_serials") else []:
+				serial = getattr(mapping, "id_product_serials", None)
+				if serial and getattr(serial, "serial_number", None):
+					serials.append(serial.serial_number)
+			return ", ".join(serials) if serials else "-"
+
+		serial_number_display.short_description = "Serial"
 
 		def line_total(self, obj):
 			if not obj:
@@ -1109,6 +1224,7 @@ class OrderAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 	inlines = [OrderItemInline]
 	list_display = (
 		"display_order_id",
+		"order_type_display",
 		"buyer_name",
 		"display_total_price",
 		"status_orders",
@@ -1119,13 +1235,16 @@ class OrderAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 	search_fields = (
 		"id_users__name_users",
 		"id_users__email",
+		"guest_name",
+		"guest_email",
+		"guest_phone",
 		"status_orders",
 		"orderitem__id_products__name_products",
 	)
 	list_filter = ("status_orders", "created_at_orders")
 	list_select_related = ("id_users",)
 	ordering = ("-id_orders",)
-	readonly_fields = ("created_at_orders",)
+	readonly_fields = ("created_at_orders", "buyer_display", "shipping_address_display")
 	field_labels = {
 		"id_users": "Người mua",
 		"id_user_addresses": "Địa chỉ giao hàng",
@@ -1142,6 +1261,48 @@ class OrderAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 			formfield.label_from_instance = lambda obj: obj.full_address or "Chưa có địa chỉ"
 			return formfield
 		return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
+	def get_fields(self, request, obj=None):
+		if obj and obj.id_users:
+			return [
+				"id_users",
+				"id_user_addresses",
+				"product_summary",
+				"total_price_orders",
+				"status_orders",
+				"created_at_orders",
+			]
+		return [
+			"buyer_display",
+			"guest_email",
+			"guest_phone",
+			"guest_name",
+			"shipping_address",
+			"product_summary",
+			"total_price_orders",
+			"status_orders",
+			"created_at_orders",
+		]
+
+	def get_readonly_fields(self, request, obj=None):
+		if obj and obj.id_users:
+			return (
+				"id_users",
+				"id_user_addresses",
+				"product_summary",
+				"total_price_orders",
+				"created_at_orders",
+			)
+		return (
+			"buyer_display",
+			"guest_email",
+			"guest_phone",
+			"guest_name",
+			"shipping_address",
+			"product_summary",
+			"total_price_orders",
+			"created_at_orders",
+		)
 
 	def has_add_permission(self, request):
 		# Trang quản lý đơn hàng không cho tạo mới trực tiếp từ admin.
@@ -1171,7 +1332,12 @@ class OrderAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 		return queryset.prefetch_related("items__id_products")
 
 	def buyer_name(self, obj):
-		return obj.id_users.name_users if obj.id_users else "Không xác định"
+		# Prefer linked user name, fallback to guest_name
+		if obj.id_users:
+			return obj.id_users.name_users
+		if getattr(obj, 'guest_name', None):
+			return obj.guest_name
+		return "Không xác định"
 
 	buyer_name.short_description = "Người mua"
 	buyer_name.admin_order_field = "id_users__name_users"
@@ -1179,6 +1345,10 @@ class OrderAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 	@admin.display(description="Mã đơn", ordering="id_orders")
 	def display_order_id(self, obj):
 		return obj.id_orders
+
+	@admin.display(description="Loại đơn")
+	def order_type_display(self, obj):
+		return "Tài khoản" if obj.id_users else "Khách vãng lai"
 
 	@admin.display(description="Tổng tiền", ordering="total_price_orders")
 	def display_total_price(self, obj):
@@ -1189,7 +1359,39 @@ class OrderAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 		return STATUS_LABELS.get(obj.status_orders, obj.status_orders)
 
 	def buyer_email(self, obj):
-		return obj.id_users.email if obj.id_users else "Không xác định"
+		# Prefer linked user email, fallback to guest_email
+		if obj.id_users:
+			return obj.id_users.email
+		if getattr(obj, 'guest_email', None):
+			return obj.guest_email
+		return "Không xác định"
+
+	def buyer_display(self, obj):
+		if not obj:
+			return "-"
+		if obj.id_users:
+			return f"{obj.id_users.name_users} ({obj.id_users.email})"
+		# For guest orders, show provided guest contact info
+		name = obj.guest_name or "(Không có tên)"
+		email = obj.guest_email or "(Không có email)"
+		return f"{name} ({email})"
+
+	buyer_display.short_description = "Người mua"
+
+	def shipping_address_display(self, obj):
+		if not obj:
+			return "-"
+		# If order is linked to a saved user address, show that; otherwise show guest-provided shipping_address
+		if getattr(obj, 'id_user_addresses', None):
+			try:
+				return obj.id_user_addresses.full_address or "Không xác định"
+			except Exception:
+				pass
+		if getattr(obj, 'shipping_address', None):
+			return obj.shipping_address
+		return "Không xác định"
+
+	shipping_address_display.short_description = "Địa chỉ giao hàng"
 
 	buyer_email.short_description = "Email người mua"
 	buyer_email.admin_order_field = "id_users__email"
@@ -1258,6 +1460,26 @@ class OrderAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 		
 		super().save_model(request, obj, form, change)
 
+		if change and "status_orders" in form.changed_data and obj.status_orders in {"confirmed", "completed"}:
+			# If the order is moved to completed, set sold timestamp and warranty expiry; otherwise only assign serials
+			set_sold = obj.status_orders == "completed"
+			assign_serials_for_order(obj, set_sold_timestamp=set_sold)
+		
+		# Send email when status changes
+		if change and "status_orders" in form.changed_data:
+			status_to_template = {
+				'pending': 'order_confirmation',
+				'confirmed': 'order_confirmed',
+				'shipping': 'order_shipping',
+				'completed': 'order_completed',
+				'cancelled': 'order_cancelled',
+			}
+			template = status_to_template.get(obj.status_orders)
+			if template:
+				try:
+					send_order_email(obj, email_template=template)
+				except Exception as e:
+					print(f"Warning: Failed to send status email for order #{obj.id_orders}: {str(e)}")
 @admin.register(UserBehavior)
 class UserBehaviorAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 	list_display = ("display_id", "display_user", "display_product", "display_action", "display_created_at")
@@ -1383,7 +1605,7 @@ class UserAddressAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 
 	@admin.display(description="Số điện thoại", ordering="phone_address")
 	def display_phone(self, obj):
-		return obj.phone_address or "N/A"
+		return obj.phone_address or "Không có"
 
 	@admin.display(description="Mặc định", ordering="is_default")
 	def display_default(self, obj):
@@ -1464,11 +1686,11 @@ class WebsiteSettingsAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 
 	@admin.display(description="Số điện thoại", ordering="footer_phone")
 	def display_footer_phone(self, obj):
-		return obj.footer_phone or "N/A"
+		return obj.footer_phone or "Không có"
 
 	@admin.display(description="Email", ordering="footer_email")
 	def display_footer_email(self, obj):
-		return obj.footer_email or "N/A"
+		return obj.footer_email or "Không có"
 
 	@admin.display(description="Cập nhật lúc", ordering="updated_at")
 	def display_updated_at(self, obj):
@@ -1488,3 +1710,255 @@ class WebsiteSettingsAdmin(VietnameseAdminMixin, admin.ModelAdmin):
 	def preview_bottom_banners(self, obj):
 		layout = _parse_banner_layout(getattr(obj, "banner_url", "") if obj else "")
 		return mark_safe(_build_banner_preview_html(layout["bottom"]))
+
+# ============================
+# SERIAL AND WARRANTY ADMIN
+# ============================
+
+# ============================
+# PRODUCT SERIALS ADMIN
+# ============================
+class ProductSerialAdmin(VietnameseAdminMixin, admin.ModelAdmin):
+	change_list_template = "admin/store/product/change_list.html"
+	list_display = ('serial_number_display', 'product_display', 'status_display', 'warranty_expired_display', 'created_date')
+	list_filter = ('status_serial', 'id_products')
+	search_fields = ('serial_number', 'id_products__name_products')
+	readonly_fields = ('imported_at', 'sold_at', 'warranty_expired_date')
+	field_labels = {
+		"serial_number": "Mã serial",
+		"id_products": "Sản phẩm",
+		"status_serial": "Trạng thái",
+		"imported_at": "Ngày nhập",
+		"sold_at": "Ngày bán",
+		"warranty_expired_date": "Ngày hết bảo hành",
+	}
+
+	fieldsets = (
+		('Thông tin serial', {
+			'fields': ('serial_number', 'id_products', 'status_serial')
+		}),
+		('Thời gian', {
+			'fields': ('imported_at', 'sold_at', 'warranty_expired_date'),
+			'classes': ('collapse',)
+		}),
+	)
+
+	def serial_number_display(self, obj):
+		return format_html('<strong>{}</strong>', obj.serial_number)
+
+	serial_number_display.short_description = 'Mã serial'
+
+	def product_display(self, obj):
+		return obj.id_products.name_products
+
+	product_display.short_description = 'Sản phẩm'
+
+	def status_display(self, obj):
+		colors = {
+			'available': 'green',
+			'sold': 'blue',
+			'defective': 'red',
+			'returned': 'orange'
+		}
+		color = colors.get(obj.status_serial, 'gray')
+		return format_html(
+			'<span style="color: {}; font-weight: bold;">{}</span>',
+			color,
+			dict(ProductSerial.STATUS_CHOICES).get(obj.status_serial, obj.status_serial)
+		)
+
+	status_display.short_description = 'Trạng thái'
+
+	def created_date(self, obj):
+		return obj.imported_at.strftime('%d/%m/%Y %H:%M') if obj.imported_at else 'Không có'
+
+	created_date.short_description = 'Ngày tạo'
+
+	def warranty_expired_display(self, obj):
+		if not obj or not obj.warranty_expired_date:
+			return '-'
+		return obj.warranty_expired_date.strftime('%d/%m/%Y')
+
+	warranty_expired_display.short_description = 'Ngày hết BH'
+
+	def get_urls(self):
+		urls = super().get_urls()
+		custom_urls = [
+			path(
+				"import-excel/",
+				self.admin_site.admin_view(self.import_excel_view),
+				name="store_productserial_import_excel",
+			),
+		]
+		return custom_urls + urls
+
+	def changelist_view(self, request, extra_context=None):
+		extra_context = extra_context or {}
+		extra_context["import_excel_url"] = reverse("admin:store_productserial_import_excel")
+		return super().changelist_view(request, extra_context=extra_context)
+
+	def import_excel_view(self, request):
+		if not self.has_change_permission(request):
+			self.message_user(request, "Bạn không có quyền import serial sản phẩm.", level=messages.ERROR)
+			return redirect(reverse("admin:store_productserial_changelist"))
+
+		if request.method != "POST":
+			return redirect(reverse("admin:store_productserial_changelist"))
+
+		uploaded_file = request.FILES.get("excel_file")
+		if not uploaded_file:
+			self.message_user(request, "Vui lòng chọn file Excel để import.", level=messages.ERROR)
+			return redirect(reverse("admin:store_productserial_changelist"))
+
+		try:
+			df = pd.read_excel(uploaded_file, engine="openpyxl")
+			stats = import_product_serials_from_dataframe(df)
+		except Exception as exc:
+			self.message_user(request, f"Import thất bại: {exc}", level=messages.ERROR)
+			return redirect(reverse("admin:store_productserial_changelist"))
+
+		row_messages = []
+		for row in stats.get("rows", []):
+			if row.get("action") == "error":
+				row_messages.append(f"Dòng {row['line']}: {row.get('message', 'Lỗi không xác định')}")
+
+		message = (
+			f"Import hoàn tất. Tạo mới: {stats.get('created', 0)}, "
+			f"Cập nhật: {stats.get('updated', 0)}, Lỗi: {stats.get('errors', 0)}."
+		)
+		if row_messages:
+			message += " " + " | ".join(row_messages[:10])
+
+		self.message_user(request, message, level=messages.SUCCESS if stats.get("errors", 0) == 0 else messages.WARNING)
+		return redirect(reverse("admin:store_productserial_changelist"))
+
+
+# ============================
+# WARRANTIES ADMIN
+# ============================
+class WarrantyAdmin(VietnameseAdminMixin, admin.ModelAdmin):
+	form = WarrantyAdminForm
+	list_display = (
+		'warranty_code',
+		'user_display',
+		'product_display',
+		'serial_display',
+		'purchase_date_display',
+		'warranty_expired_display',
+		'reason_short',
+		'status_display',
+		'created_date',
+	)
+	list_filter = ('status_warranty', 'created_at')
+	search_fields = ('id_product_serials__serial_number', 'id_users__name_users', 'id_product_serials__id_products__name_products')
+	readonly_fields = ('created_at',)
+	field_labels = {
+		"id_product_serials": "Serial sản phẩm",
+		"id_order_items": "Sản phẩm trong đơn",
+		"id_users": "Người dùng",
+		"status_warranty": "Trạng thái bảo hành",
+		"reason_warranty": "Lý do bảo hành",
+		"created_at": "Ngày tạo",
+	}
+
+	def formfield_for_foreignkey(self, db_field, request, **kwargs):
+		formfield = super().formfield_for_foreignkey(db_field, request, **kwargs)
+		if db_field.name == 'id_order_items':
+			formfield.label = 'Sản phẩm trong đơn'
+			formfield.label_from_instance = lambda obj: (
+				f"{obj.id_products.name_products if obj.id_products else 'Sản phẩm'}"
+				f" - Đơn #{obj.id_orders_id}"
+				f" - SL {obj.quantity_order_items}"
+			)
+		elif db_field.name == 'id_product_serials':
+			formfield.label = 'Serial sản phẩm'
+			formfield.label_from_instance = lambda obj: (
+				f"{obj.id_products.name_products if obj.id_products else 'Serial'}"
+				f" - {obj.serial_number}"
+			)
+		return formfield
+
+	fieldsets = (
+		('Thông tin bảo hành', {
+			'fields': ('id_product_serials', 'id_order_items', 'id_users', 'status_warranty')
+		}),
+		('Chi tiết', {
+			'fields': ('reason_warranty',)
+		}),
+		('Thời gian', {
+			'fields': ('created_at',)
+		}),
+	)
+
+	def serial_display(self, obj):
+		return obj.id_product_serials.serial_number
+
+	serial_display.short_description = 'Mã serial'
+
+	def warranty_code(self, obj):
+		return obj.id_warranties
+
+	warranty_code.short_description = 'Mã bảo hành'
+
+	def purchase_date_display(self, obj):
+		try:
+			order = obj.id_order_items.id_orders
+			if order and order.created_at_orders:
+				return order.created_at_orders.strftime('%d/%m/%Y')
+		except Exception:
+			return ''
+
+	purchase_date_display.short_description = 'Ngày mua'
+
+	def warranty_expired_display(self, obj):
+		serial = getattr(obj, 'id_product_serials', None)
+		if not serial or not getattr(serial, 'warranty_expired_date', None):
+			return 'Không rõ'
+		expired = serial.warranty_expired_date
+		status = 'Còn hạn' if (expired and expired >= __import__('django.utils.timezone').timezone.localdate()) else 'Hết BH'
+		return f"{expired.strftime('%d/%m/%Y')} ({status})"
+
+	warranty_expired_display.short_description = 'Hết bảo hành'
+
+	def reason_short(self, obj):
+		if not obj or not obj.reason_warranty:
+			return ''
+		return (obj.reason_warranty[:80] + '...') if len(obj.reason_warranty) > 80 else obj.reason_warranty
+
+	reason_short.short_description = 'Lý do'
+
+	def product_display(self, obj):
+		return obj.id_product_serials.id_products.name_products
+
+	product_display.short_description = 'Sản phẩm'
+
+	def user_display(self, obj):
+		return obj.id_users.name_users
+
+	user_display.short_description = 'Người dùng'
+
+	def status_display(self, obj):
+		colors = {
+			'pending': 'orange',
+			'in_progress': 'blue',
+			'completed': 'green',
+			'rejected': 'red'
+		}
+		color = colors.get(obj.status_warranty, 'gray')
+		return format_html(
+			'<span style="color: {}; font-weight: bold;">{}</span>',
+			color,
+			dict(Warranty.STATUS_CHOICES).get(obj.status_warranty, obj.status_warranty)
+		)
+
+	status_display.short_description = 'Trạng thái'
+
+	def created_date(self, obj):
+		return obj.created_at.strftime('%d/%m/%Y %H:%M') if obj.created_at else 'Không có'
+
+	created_date.short_description = 'Ngày tạo'
+
+
+# Register admin classes
+admin.site.register(ProductSerial, ProductSerialAdmin)
+admin.site.register(Warranty, WarrantyAdmin)

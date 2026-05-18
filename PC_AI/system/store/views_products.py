@@ -524,6 +524,7 @@ def product_detail_page(request, product_id):
         "brand_slug": (product_obj.brand or "").strip(),
         "category": product_obj.id_categories.name_categories if product_obj.id_categories else "Khác",
         "category_id": product_obj.id_categories_id if product_obj.id_categories else None,
+        "warranty_months": int(product_obj.warranty_months or 0),
         "primary_image": gallery_images[0] if gallery_images else "",
         "gallery": gallery_images,
         "sold_count": sold_count,

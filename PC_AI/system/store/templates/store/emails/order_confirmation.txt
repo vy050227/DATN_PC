@@ -1,0 +1,37 @@
+Xin chào {{ customer_name }},
+
+Cảm ơn bạn đã đặt hàng tại {{ website_name }}!
+
+THÔNG TIN ĐƠN HÀNG #{{ order_id }}
+=====================================
+Trạng thái: CHỜ XỬ LÝ
+Ngày đặt: {{ created_at|date:"d/m/Y H:i" }}
+
+TÓM TẮT ĐƠN HÀNG:
+=====================================
+{% for item in order_items %}
+- {{ item.product_name }} (SL: {{ item.quantity }})
+  Giá: {{ item.unit_price|floatformat:0 }} VND x{{ item.quantity }} = {{ item.total_price|floatformat:0 }} VND
+  {% if item.serials %}
+  Serial: {% for serial in item.serials %}{{ serial.serial_number }}{% if not forloop.last %}, {% endif %}{% endfor %}
+  {% endif %}
+{% endfor %}
+
+Tổng cộng: {{ total_items }} sản phẩm
+Tổng tiền: {{ total_price|floatformat:0 }} VND
+
+ĐỊA CHỈ GIAO HÀNG:
+=====================================
+{{ customer_name }}
+{{ customer_phone }}
+{{ shipping_address }}
+
+GHI CHÚ:
+=====================================
+Đơn hàng của bạn đang được xử lý. Chúng tôi sẽ xác nhận và cung cấp thông tin giao hàng sớm nhất.
+
+Nếu bạn có bất kỳ câu hỏi nào, vui lòng liên hệ:
+- Điện thoại: [LIÊN HỆ]
+- Email: support@ltccomputer.com
+
+Xin cảm ơn đã tin tưởng {{ website_name }}!
